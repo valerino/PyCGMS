@@ -944,18 +944,28 @@ def zipcode_to_d64(in_base, out_path):
         print("ERROR: Cannot create output image:", out_path)
         return 1
     
-    with out_fp as image_fp:
-        for n, (start_track, end_track) in enumerate(ZIPCODE_TRACK_RANGES, 1):
-            part_name = "%d!%s" % (n, base_name)
-            fname = os.path.join(base_dir, part_name) if base_dir else part_name
-            
-            try:
-                _zipcode_convert_file(fname, image_fp, start_track, end_track)
-            except Exception as e:
-                print(f"{fname} is missing or invalid: {e}")
-                error_found = True
+    try:
+        with out_fp as image_fp:
+            for n, (start_track, end_track) in enumerate(ZIPCODE_TRACK_RANGES, 1):
+                part_name = "%d!%s" % (n, base_name)
+                fname = os.path.join(base_dir, part_name) if base_dir else part_name
+                
+                try:
+                    _zipcode_convert_file(fname, image_fp, start_track, end_track)
+                except Exception as e:
+                    print(f"{fname} is missing or invalid: {e}")
+                    error_found = True
+    except Exception as e:
+        print(f"ERROR: {e}")
+        error_found = True
     
-    return 1 if error_found else 0
+    if error_found:
+        try:
+            os.remove(out_path)
+        except Exception:
+            pass
+        return 1
+    return 0
 
 
 def _zipcode_convert_file(fname, image_fp, start_track, end_track):
