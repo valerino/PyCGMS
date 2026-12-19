@@ -99,10 +99,15 @@ python run_terminal.py
 | **Ctrl+1-8** | C64 basic colors |
 | **Alt+1-8** | C64 extended colors |
 | **Ctrl+Alt+F1-F10** | Send hotkey macro |
+| **Ctrl+V** | Paste clipboard text into the BBS input |
 
 ### Copy to Clipboard
 
 selecting text with the left mouse and right clicking will copy the selected text to the clipboard.
+
+### Paste into the BBS
+
+While connected, **Ctrl+V** sends the clipboard text to the BBS as typed input. Newlines are sent as RETURN; characters the C64 charset cannot represent are skipped.
 
 ### C64 Keyboard Mapping
 

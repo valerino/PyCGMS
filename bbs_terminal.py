@@ -35,7 +35,7 @@ except ImportError:
         pass
 
 
-from c64_keyboard import get_petscii_for_key, is_printable_key
+from c64_keyboard import get_petscii_for_key, is_printable_key, text_to_petscii
 from file_transfer import FileTransfer, TransferProtocol
 from terminal_extensions import ScrollbackBuffer, ScrollbackViewer, TextSelectionMixin
 
@@ -5985,6 +5985,36 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
         except Exception:
             pass
 
+    def paste_from_clipboard(self):
+        """Ctrl+V: send clipboard text as typed input to the connected BBS."""
+        if not self.connected or self.transfer_active:
+            return
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            self._show_copy_message("Clipboard empty")
+            return
+        if not text:
+            return
+
+        if self.amiga_mode:
+            data = (
+                text.replace("\r\n", "\n")
+                .replace("\n", "\r")
+                .encode("latin-1", errors="ignore")
+            )
+        else:
+            data = text_to_petscii(text)
+        if not data:
+            return
+
+        self.log_traffic("SEND", data)
+        self.bbs_connection.send_raw(data)
+        self.scrollback.add_bytes(data)
+        if self.server_mode or self.local_echo:
+            self.parser.parse_bytes(data)
+        self._show_copy_message(f"Pasted {len(data)} bytes")
+
     def on_key_press(self, event):
         """Tastatur-Handler mit terminal.map Unterstützung"""
         if not self.connected:
@@ -6003,6 +6033,10 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             ctrl = (event.state & 0x4) != 0
             if ctrl and event.keysym.lower() == "x":
                 self._abort_active_transfer()
+            return "break"
+
+        if (event.state & 0x4) and event.keysym.lower() == "v":
+            self.paste_from_clipboard()
             return "break"
 
         shift = (event.state & 0x1) != 0

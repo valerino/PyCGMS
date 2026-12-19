@@ -378,6 +378,23 @@ def get_petscii_for_key(char, keysym, shift=False, ctrl=False, alt=False):
     return None
 
 
+def text_to_petscii(text):
+    """Convert pasted text to PETSCII bytes, like typing it on the unshifted C64 keyboard."""
+    data = bytearray()
+    for char in text.replace("\r\n", "\n"):
+        if char in "\r\n":
+            data.append(C64_KEYS["RETURN"])
+        elif char == "\t":
+            data.append(KEYSYM_TO_PETSCII["Tab"])
+        elif char.isascii() and char.isalpha():
+            data.append(ord(char.upper()))
+        else:
+            code = get_petscii_for_key(char, char)
+            if code is not None:
+                data.append(code)
+    return bytes(data)
+
+
 def is_printable_key(keysym):
     """Prüft ob Taste ein druckbares Zeichen ist"""
     non_printable = [
