@@ -1233,17 +1233,24 @@ def _lnx_build_d64(entries, buf, diskname="LYNX-DISK"):
     image = bytearray(LNX_D64_SIZE)
     used_ts = set()
     used_ts.add((18, 0))
-    
-    free_ts = []
-    for t in range(1, 36):
-        if t == 18:
-            continue
-        for s in range(LNX_TRACK_SECTORS[t]):
-            free_ts.append((t, s))
-    
+
     file_count = len(entries)
     dir_sectors_needed = (file_count + 7) // 8 or 1
     dir_sectors = list(range(1, 1 + dir_sectors_needed))
+
+    # Track 18 has 19 sectors; only BAM + directory are reserved, the rest
+    # can hold file data like any other track.
+    free_ts = []
+    for t in range(1, 36):
+        for s in range(LNX_TRACK_SECTORS[t]):
+            if t == 18 and s <= dir_sectors_needed:
+                continue
+            free_ts.append((t, s))
+
+    # Identical files may share one sector chain (a legal D64 directory can
+    # point several entries at the same first sector). Needed when an archive
+    # holds one block more than a single-sided disk can otherwise store.
+    shared_chains = {}
     
     for i, sec in enumerate(dir_sectors):
         off = _lnx_ts_to_offset(18, sec)
@@ -1294,46 +1301,53 @@ def _lnx_build_d64(entries, buf, diskname="LYNX-DISK"):
         ss_blocks = e.side_sectors
         if not ss_blocks and e.ftype == 'R' and n_sectors:
             raise ValueError("REL-Datei ohne Side Sectors im LNX-Header.")
-        if len(free_ts) < n_sectors + ss_blocks:
-            raise ValueError("Nicht genug Platz im D64-Image.")
-        
-        allocated = free_ts[:n_sectors]
-        free_ts = free_ts[n_sectors:]
-        ss_alloc = free_ts[:ss_blocks]
-        free_ts = free_ts[ss_blocks:]
-        for ts in ss_alloc:
-            used_ts.add(ts)
-        
-        for si in range(n_sectors):
-            t, s = allocated[si]
-            used_ts.add((t, s))
-            off = _lnx_ts_to_offset(t, s)
-            chunk = file_data[si * 254:(si + 1) * 254]
-            
-            if si < n_sectors - 1:
-                nt, ns = allocated[si + 1]
-                image[off + 0] = nt
-                image[off + 1] = ns
-            else:
-                image[off + 0] = 0
-                image[off + 1] = len(chunk) + 1
-            image[off + 2:off + 2 + len(chunk)] = chunk
+        reuse_key = bytes(file_data) if n_sectors and not ss_blocks else None
+        if reuse_key in shared_chains:
+            allocated = shared_chains[reuse_key]
+            ss_alloc = []
+        else:
+            if len(free_ts) < n_sectors + ss_blocks:
+                raise ValueError("Nicht genug Platz im D64-Image.")
 
-        for ss, ts in enumerate(ss_alloc):
-            off = _lnx_ts_to_offset(*ts)
-            if ss + 1 < len(ss_alloc):
-                image[off], image[off + 1] = ss_alloc[ss + 1]
-            else:
-                image[off + 1] = 15 + 2 * (n_sectors % 120)
-            image[off + 2] = ss
-            image[off + 3] = e.record_length
-            for i, ss_ts in enumerate(ss_alloc):
-                image[off + 4 + i * 2], image[off + 5 + i * 2] = ss_ts
-            for i in range(120):
-                data_index = ss * 120 + i
-                if data_index < n_sectors:
-                    image[off + 16 + i * 2], image[off + 17 + i * 2] = allocated[data_index]
-        
+            allocated = free_ts[:n_sectors]
+            ss_alloc = free_ts[n_sectors:n_sectors + ss_blocks]
+            free_ts = free_ts[n_sectors + ss_blocks:]
+            for ts in ss_alloc:
+                used_ts.add(ts)
+
+            for si in range(n_sectors):
+                t, s = allocated[si]
+                used_ts.add((t, s))
+                off = _lnx_ts_to_offset(t, s)
+                chunk = file_data[si * 254:(si + 1) * 254]
+
+                if si < n_sectors - 1:
+                    nt, ns = allocated[si + 1]
+                    image[off + 0] = nt
+                    image[off + 1] = ns
+                else:
+                    image[off + 0] = 0
+                    image[off + 1] = len(chunk) + 1
+                image[off + 2:off + 2 + len(chunk)] = chunk
+
+            for ss, ts in enumerate(ss_alloc):
+                off = _lnx_ts_to_offset(*ts)
+                if ss + 1 < len(ss_alloc):
+                    image[off], image[off + 1] = ss_alloc[ss + 1]
+                else:
+                    image[off + 1] = 15 + 2 * (n_sectors % 120)
+                image[off + 2] = ss
+                image[off + 3] = e.record_length
+                for i, ss_ts in enumerate(ss_alloc):
+                    image[off + 4 + i * 2], image[off + 5 + i * 2] = ss_ts
+                for i in range(120):
+                    data_index = ss * 120 + i
+                    if data_index < n_sectors:
+                        image[off + 16 + i * 2], image[off + 17 + i * 2] = allocated[data_index]
+
+            if reuse_key is not None:
+                shared_chains[reuse_key] = allocated
+
         dir_sec_index = idx // 8
         entry_index = idx % 8
         d_off = _lnx_ts_to_offset(18, dir_sectors[dir_sec_index])

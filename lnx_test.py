@@ -56,6 +56,31 @@ def test_lnx_roundtrip(tmp_path):
             assert read_file(d64, d64[entry + 3], d64[entry + 4]) == data
 
 
+def test_lnx_identical_files_share_chain(tmp_path):
+    data = bytes(range(254)) + b"xyz"
+    blocks = (len(data) + 253) // 254
+    last = len(data) - (blocks - 1) * 254 + 1
+    entry = (lambda n: n.ljust(16, b"\xA0") + b"\r " + str(blocks).encode()
+             + b" \rP\r " + str(last).encode() + b" \r")
+    header = b"\x00\x00\x00\r 1 *STAR LYNX\r 2 \r" + entry(b"ONE") + entry(b"TWO")
+    header += b"\x00" * (-len(header) % 254)
+    buf = header + (data + b"\x00" * (-len(data) % 254)) * 2
+
+    src = tmp_path / "dup.lnx"
+    out = tmp_path / "dup.d64"
+    src.write_bytes(buf)
+    assert tools.lnx_to_d64(str(src), str(out)) == 0
+
+    d64 = out.read_bytes()
+    base = tools._lnx_ts_to_offset(18, 1)
+    assert (d64[base + 3], d64[base + 4]) == (d64[base + 35], d64[base + 36])
+    assert read_file(d64, d64[base + 3], d64[base + 4]) == data
+
+    bam = tools._lnx_ts_to_offset(18, 0)
+    free = sum(d64[bam + 4 + (t - 1) * 4] for t in range(1, 36))
+    assert free == 683 - 4  # BAM + one directory + one shared data chain
+
+
 def test_lnx_rel(tmp_path):
     # Lynx REL: one side sector is stored before the data blocks (cbmconvert lynx.c)
     data = bytes(range(256))
