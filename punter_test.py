@@ -647,3 +647,23 @@ def test_up_bad_recovery(tmp_path):
 
 def test_up_multi(tmp_path):
     upload(tmp_path, [D_MED, ('S', D_SMALL)])
+
+
+def test_multi_eof_cr_block_rejected(tmp_path):
+    """BBS CHRIN error sends a checksum-valid 1-byte 0x0D file; skip it."""
+    d = download(tmp_path, sender_script([(b'BADFILE,P', 'P', b'\r'),
+                                          (b'GOODFILE,P', 'P', D_SMALL)]))
+    assert os.listdir(d) == ['goodfile.prg']
+    assert read_named(d, 'goodfile.prg') == D_SMALL
+
+
+def test_single_eof_cr_block_rejected(tmp_path):
+    conn = FakeConnection()
+    peer = threading.Thread(target=sender_script(b'\r'), args=(conn,), daemon=True)
+    peer.start()
+    ft = FileTransfer(conn, protocol=TransferProtocol.PUNTER, debug=False)
+    ok = run_guarded(lambda: ft.receive_file(str(tmp_path), None), ft.cancel, 60)
+    peer.join(30)
+    assert not peer.is_alive()
+    assert not ok
+    assert os.listdir(tmp_path) == []

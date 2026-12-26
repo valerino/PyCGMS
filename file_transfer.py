@@ -2145,6 +2145,7 @@ class FileTransfer:
         self._pc1_stash = bytearray()
         self._pc1_last_index = 0
         self._pc1_last_payload = b''
+        self._pc1_eof_cr = False
 
         # Collect bytes already queued (e.g. header sent before F3 was hit)
         if hasattr(self.connection, 'receive_queue'):
@@ -2227,7 +2228,7 @@ class FileTransfer:
                     self.log(f"\n✓ File {len(received)} received: {final_path}")
                 else:
                     self.log(f"ERROR receiving file -> {current}")
-                    if self._pc1_gone():
+                    if self._pc1_gone() or (single_mode and self._pc1_eof_cr):
                         break
                     # Garbled start or slow BBS: back to sniffing, the probe
                     # loop re-syncs instead of giving up.
@@ -2390,6 +2391,7 @@ class FileTransfer:
         """
         import os
         display = os.path.basename(filepath) if filepath else "download"
+        self._pc1_eof_cr = False
         # Phase A: file type
         if not opened:
             if not self._pc1_handshake(self.PUNTER_GOO, self.PUNTER_ACK):
@@ -2426,8 +2428,12 @@ class FileTransfer:
             self._pc1_drain_sb()
         else:
             self.log("Done, but closing handshake timed out")
-        if len(data) == 0:
-            self.log("ERROR: No data received")
+        if len(data) == 0 or data == b'\r':
+            # C64 CHRIN returns 0x0D when the serial status is non-zero on the
+            # first read; the original Punter sender packs that sentinel into a
+            # checksum-valid 1-byte last block instead of a real file.
+            self._pc1_eof_cr = (data == b'\r')
+            self.log("ERROR: No data received (or CHRIN EOF 0x0D)")
             return False
         with open(filepath, 'wb') as f:
             f.write(data)
