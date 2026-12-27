@@ -845,7 +845,7 @@ class BBSDialDialog(tk.Toplevel):
         )
         ttk.Button(
             toolbar_row2,
-            text="⬇️ Download C64 BBS List",
+            text="⬇️ Download BBS Lists",
             command=self.download_c64_list,
         ).pack(side=tk.LEFT, padx=2)
         ttk.Button(toolbar_row2, text="💾 Export JSON", command=self.export_json).pack(
@@ -898,6 +898,11 @@ class BBSDialDialog(tk.Toplevel):
         self.fav_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         fav_scrollbar.config(command=self.fav_listbox.yview)
         self.refresh_favorites_listbox()
+
+        # Letter key jumps to the first BBS starting with it (any focus in dialog)
+        self.bind("<Key>", self.on_letter_key)
+        self.listbox.bind("<Key>", self.on_letter_key)
+        self.fav_listbox.bind("<Key>", self.on_letter_key)
 
         # Bindings for BBS listbox
         self.listbox.bind("<<ListboxSelect>>", self.on_select)
@@ -1194,6 +1199,26 @@ class BBSDialDialog(tk.Toplevel):
         lb.see(new_idx)
         self.on_select(None)
 
+    def on_letter_key(self, event):
+        """Springe zum ersten Eintrag, der mit dem gedrückten Buchstaben beginnt."""
+        if (
+            len(event.keysym) != 1
+            or not event.keysym.isalpha()
+            or event.state & 0x0C  # Ctrl/Alt shortcuts nicht abfangen
+        ):
+            return
+        lb = self._active_listbox()
+        lst = self._active_list()
+        letter = event.keysym.casefold()
+        for idx, bbs in enumerate(lst):
+            if str(bbs.get("name", "")).casefold().startswith(letter):
+                lb.selection_clear(0, tk.END)
+                lb.selection_set(idx)
+                lb.activate(idx)
+                lb.see(idx)
+                self.on_select(None)
+                return "break"
+
     def load_preview_image(self, index):
         """Lädt Preview-Bild basierend auf dem Hostnamen des BBS"""
         try:
@@ -1432,14 +1457,14 @@ class BBSDialDialog(tk.Toplevel):
                 port = int(b.get("port", 23))
             except (TypeError, ValueError):
                 port = b.get("port", 23)
-            existing.add((str(b.get("host", "")).lower().strip(), port))
+            existing.add((strip_bbs_protocol(b.get("host", "")).lower(), port))
         added = skipped = 0
         for bbs in raw:
             if not isinstance(bbs, dict) or "name" not in bbs or "host" not in bbs:
                 skipped += 1
                 continue
             entry = dict(bbs)
-            entry["host"] = str(entry.get("host", "")).strip()
+            entry["host"] = strip_bbs_protocol(entry["host"])
             try:
                 entry["port"] = int(entry.get("port", 23))
             except (TypeError, ValueError):
@@ -1582,55 +1607,57 @@ class BBSDialDialog(tk.Toplevel):
             self.on_select(None)
 
     def download_c64_list(self):
-        """Lädt online C64 BBS Liste von commodoregames.net und fügt sie hinzu"""
-        url = "https://www.commodoregames.net/c64-bbs-pinger/index.php"
-        try:
-            with urllib.request.urlopen(url, timeout=20) as resp:
-                page = resp.read().decode("utf-8", errors="replace")
-        except Exception as e:
-            messagebox.showerror("Download Failed", f"Could not fetch BBS list:\n{e}")
+        """Lädt online BBS Listen ausgewählter Quellen und fügt neue Einträge hinzu"""
+        dialog = DownloadBBSDialog(self)
+        self.wait_window(dialog)
+        if not dialog.result:
             return
         existing = {(b.get("host"), b.get("port")) for b in self.bbs_list}
         added = 0
         skipped = 0
-        for row in re.findall(r"<tr>(.*?)</tr>", page, re.S):
-            if "bg-success" not in row:  # nur online BBS
+        errors = []
+        for label in dialog.result:
+            url, parser = BBS_LIST_SOURCES[label]
+            try:
+                with urllib.request.urlopen(url, timeout=20) as resp:
+                    entries = parser(resp.read().decode("utf-8", errors="replace"))
+            except Exception as e:
+                errors.append(f"{label}: {e}")
                 continue
-            host_m = re.search(r"<code[^>]*>(.*?)</code>", row, re.S)
-            if not host_m:
-                continue
-            host = html.unescape(host_m.group(1)).strip()
-            port_m = re.search(r"</code>\s*</td>\s*<td>(.*?)</td>", row, re.S)
-            port = int(html.unescape(port_m.group(1)).strip()) if port_m else 23
-            name_m = re.search(r"<td>(.*?)</td>", row, re.S)
-            name = html.unescape(name_m.group(1)).strip() if name_m else host
-            if (host, port) in existing:
-                skipped += 1
-                continue
-            self.bbs_list.append(
-                {
-                    "name": name,
-                    "description": "",
-                    "host": host,
-                    "port": port,
-                    "username": "",
-                    "password": "",
-                    "send_delay": 100,
-                    "protocol": TransferProtocol.PUNTER.value,
-                    "transfer_speed": "normal",
-                    "connection_mode": "ip",
-                    "emulation": "C64 40col",
-                }
-            )
-            existing.add((host, port))
-            added += 1
+            for entry in entries:
+                host, port, name = entry["host"], entry["port"], entry["name"]
+                if (host, port) in existing:
+                    skipped += 1
+                    continue
+                self.bbs_list.append(
+                    {
+                        "name": name,
+                        "description": "",
+                        "host": host,
+                        "port": port,
+                        "username": "",
+                        "password": "",
+                        "send_delay": 100,
+                        "protocol": TransferProtocol.PUNTER.value,
+                        "transfer_speed": "normal",
+                        "connection_mode": "ip",
+                        "emulation": "C64 40col",
+                    }
+                )
+                existing.add((host, port))
+                added += 1
         if added:
             self.save_bbs_list()
             self.refresh_listbox()
-        messagebox.showinfo(
-            "Download Complete",
-            f"Added {added} online BBS entries.\n{skipped} duplicate entries skipped.",
+        summary = (
+            f"Added {added} online BBS entries.\n{skipped} duplicate entries skipped."
         )
+        if errors and not added:
+            messagebox.showerror("Download Failed", "\n".join(errors))
+        else:
+            if errors:
+                summary += "\nFailed sources:\n" + "\n".join(errors)
+            messagebox.showinfo("Download Complete", summary)
 
     def load_bbs_list(self):
         """Lädt BBS Liste und Favourites aus bbs_config.json"""
@@ -1646,6 +1673,7 @@ class BBSDialDialog(tk.Toplevel):
                                 and "name" in bbs
                                 and "host" in bbs
                             ):
+                                bbs["host"] = strip_bbs_protocol(bbs["host"])
                                 bbs.setdefault("description", "")
                                 bbs.setdefault("port", 23)
                                 bbs.setdefault("username", "")
@@ -1665,6 +1693,7 @@ class BBSDialDialog(tk.Toplevel):
                                 and "name" in bbs
                                 and "host" in bbs
                             ):
+                                bbs["host"] = strip_bbs_protocol(bbs["host"])
                                 bbs.setdefault("description", "")
                                 bbs.setdefault("port", 23)
                                 bbs.setdefault("username", "")
@@ -2062,7 +2091,7 @@ class BBSEditDialog(tk.Toplevel):
     def save(self):
         """Speichert Eintrag"""
         name = self.name_var.get().strip()
-        host = self.host_var.get().strip()
+        host = strip_bbs_protocol(self.host_var.get())
         port_str = self.port_var.get().strip()
 
         # Validierung
@@ -2107,6 +2136,215 @@ class BBSEditDialog(tk.Toplevel):
             "emulation": self.emulation_var.get(),  # Emulation Mode!
         }
 
+        self.destroy()
+
+
+def strip_bbs_protocol(host):
+    """Return a bare BBS hostname, stripping any URL scheme and path."""
+    host = str(host).strip()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    return host.split("/", 1)[0].strip()
+
+
+def parse_commodoregames_net(page):
+    """Return online BBS entries {name, host, port} from the pinger HTML table."""
+    entries = []
+    for row in re.findall(r"<tr>(.*?)</tr>", page, re.S):
+        if "bg-success" not in row:  # nur online BBS
+            continue
+        host_m = re.search(r"<code[^>]*>(.*?)</code>", row, re.S)
+        if not host_m:
+            continue
+        host = strip_bbs_protocol(html.unescape(host_m.group(1)))
+        port_m = re.search(r"</code>\s*</td>\s*<td>(.*?)</td>", row, re.S)
+        try:
+            port = int(html.unescape(port_m.group(1)).strip()) if port_m else 23
+        except ValueError:
+            continue
+        name_m = re.search(r"<td>(.*?)</td>", row, re.S)
+        name = html.unescape(name_m.group(1)).strip() if name_m else host
+        entries.append({"name": name, "host": host, "port": port})
+    return entries
+
+
+def parse_commodorebbs_com(page):
+    """Return online BBS entries from the commodorebbs.com JSON API."""
+    entries = []
+    for item in json.loads(page):
+        if not item.get("online"):
+            continue
+        host = strip_bbs_protocol(item.get("address") or "")
+        if not host or "." not in host or any(ch.isspace() for ch in host):
+            continue
+        try:
+            port = int(item.get("port"))
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= port <= 65535:
+            continue
+        name = str(item.get("name") or host).strip()
+        entries.append({"name": name, "host": host, "port": port})
+    return entries
+
+
+BBS_LIST_SOURCES = {
+    "commodoregames.net": (
+        "https://www.commodoregames.net/c64-bbs-pinger/index.php",
+        parse_commodoregames_net,
+    ),
+    "commodorebbs.com": (
+        "https://commodorebbs.com/api/bbs",
+        parse_commodorebbs_com,
+    ),
+}
+
+
+def parse_bbs_address(text):
+    """Return (host, port) from 'host' or 'host:port'; default port 23."""
+    text = strip_bbs_protocol(text)
+    if not text:
+        raise ValueError("Enter a BBS address (e.g. mybbs.example.org:64128)")
+    if ":" in text:
+        host, port_str = text.rsplit(":", 1)
+        try:
+            port = int(port_str)
+        except ValueError:
+            raise ValueError("Port must be a number between 1 and 65535")
+        if not 1 <= port <= 65535:
+            raise ValueError("Port must be between 1 and 65535")
+    else:
+        host, port = text, 23
+    host = host.strip()
+    if not host or any(ch.isspace() for ch in host):
+        raise ValueError("Invalid host in address")
+    return host, port
+
+
+class DownloadBBSDialog(tk.Toplevel):
+    """Choose which online BBS directory sources to download."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Download BBS Lists")
+        self.result = []
+        ttk.Label(self, text="Select BBS list sources:").pack(padx=15, pady=(15, 5))
+        self.vars = {label: tk.BooleanVar(value=True) for label in BBS_LIST_SOURCES}
+        for label, var in self.vars.items():
+            ttk.Checkbutton(self, text=label, variable=var).pack(anchor=tk.W, padx=15)
+        button_frame = ttk.Frame(self)
+        button_frame.pack(pady=10)
+        ttk.Button(button_frame, text="Download", command=self.ok, width=12).pack(
+            side=tk.LEFT, padx=5
+        )
+        ttk.Button(button_frame, text="Cancel", command=self.destroy, width=12).pack(
+            side=tk.LEFT
+        )
+        self.bind("<Return>", lambda e: self.ok())
+        self.transient(parent)
+        self.grab_set()
+        self.update_idletasks()
+        x = parent.winfo_x() + (parent.winfo_width() // 2) - (self.winfo_width() // 2)
+        y = parent.winfo_y() + (parent.winfo_height() // 2) - (self.winfo_height() // 2)
+        self.geometry(f"+{x}+{y}")
+
+    def ok(self):
+        self.result = [label for label, var in self.vars.items() if var.get()]
+        if not self.result:
+            messagebox.showerror("Error", "Select at least one source.", parent=self)
+            return
+        self.destroy()
+
+
+class ConnectAddressDialog(tk.Toplevel):
+    """Prompt for a BBS address (host or host:port)."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Connect by Address")
+        self.result = None
+        ttk.Label(self, text="BBS address (host or host:port, default port 23):").pack(
+            padx=15, pady=(15, 5)
+        )
+        self.address_var = tk.StringVar()
+        self.entry = ttk.Entry(self, textvariable=self.address_var, width=40)
+        self.entry.pack(padx=15, pady=5)
+        button_frame = ttk.Frame(self)
+        button_frame.pack(pady=10)
+        ttk.Button(button_frame, text="Connect", command=self.ok, width=12).pack(
+            side=tk.LEFT, padx=5
+        )
+        ttk.Button(button_frame, text="Cancel", command=self.destroy, width=12).pack(
+            side=tk.LEFT
+        )
+        self.bind("<Return>", lambda e: self.ok())
+        self.transient(parent)
+        self.grab_set()
+        self.entry.focus_set()
+        self.update_idletasks()
+        x = parent.winfo_x() + (parent.winfo_width() // 2) - (self.winfo_width() // 2)
+        y = parent.winfo_y() + (parent.winfo_height() // 2) - (self.winfo_height() // 2)
+        self.geometry(f"+{x}+{y}")
+
+    def ok(self):
+        try:
+            self.result = parse_bbs_address(self.address_var.get())
+        except ValueError as e:
+            messagebox.showerror("Invalid Address", str(e), parent=self)
+            return
+        self.destroy()
+
+
+class SaveCurrentBBSDialog(tk.Toplevel):
+    """Choose a name and target lists for the currently connected BBS."""
+
+    def __init__(self, parent, entry):
+        super().__init__(parent)
+        self.title("Save Current BBS")
+        self.result = None
+        ttk.Label(self, text=f"Save {entry['host']}:{entry['port']} as:").pack(
+            padx=15, pady=(15, 5)
+        )
+        self.name_var = tk.StringVar(value=entry["name"])
+        self.entry = ttk.Entry(self, textvariable=self.name_var, width=40)
+        self.entry.pack(padx=15, pady=5)
+        self.in_list_var = tk.BooleanVar(value=True)
+        self.in_fav_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            self, text="Add to BBS List", variable=self.in_list_var
+        ).pack(anchor=tk.W, padx=15)
+        ttk.Checkbutton(
+            self, text="Add to Favourites", variable=self.in_fav_var
+        ).pack(anchor=tk.W, padx=15)
+        button_frame = ttk.Frame(self)
+        button_frame.pack(pady=10)
+        ttk.Button(button_frame, text="Save", command=self.ok, width=12).pack(
+            side=tk.LEFT, padx=5
+        )
+        ttk.Button(button_frame, text="Cancel", command=self.destroy, width=12).pack(
+            side=tk.LEFT
+        )
+        self.bind("<Return>", lambda e: self.ok())
+        self.transient(parent)
+        self.grab_set()
+        self.entry.focus_set()
+        self.entry.select_range(0, tk.END)
+        self.update_idletasks()
+        x = parent.winfo_x() + (parent.winfo_width() // 2) - (self.winfo_width() // 2)
+        y = parent.winfo_y() + (parent.winfo_height() // 2) - (self.winfo_height() // 2)
+        self.geometry(f"+{x}+{y}")
+
+    def ok(self):
+        name = self.name_var.get().strip()
+        if not name:
+            messagebox.showerror("Error", "Name cannot be empty!", parent=self)
+            return
+        if not (self.in_list_var.get() or self.in_fav_var.get()):
+            messagebox.showerror(
+                "Error", "Select BBS List and/or Favourites.", parent=self
+            )
+            return
+        self.result = (name, self.in_list_var.get(), self.in_fav_var.get())
         self.destroy()
 
 
@@ -5456,6 +5694,12 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             side=tk.LEFT, fill=tk.X, expand=True
         )
 
+        # Aktuelles BBS (Name + URL)
+        self.bbs_var = tk.StringVar(value="")
+        ttk.Label(
+            status_frame, textvariable=self.bbs_var, relief=tk.SUNKEN, padding=(6, 0)
+        ).pack(side=tk.LEFT)
+
         # Column Mode (rechts)
         if self.amiga_mode:
             self.column_var = tk.StringVar(value=f"80x{self.screen_height} AMIGA")
@@ -5474,6 +5718,12 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
         self.file_menu = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="File", menu=self.file_menu)
         self.file_menu.add_command(label="Connect (F7)", command=self.show_dial_dialog)
+        self.file_menu.add_command(
+            label="Connect by Address...", command=self.show_connect_by_address
+        )
+        self.file_menu.add_command(
+            label="Save Current BBS...", command=self.show_save_current_bbs
+        )
         self.file_menu.add_command(
             label="Auto-Login (F9)", command=self.send_auto_login
         )
@@ -6280,7 +6530,93 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             bbs.get("transfer_speed"),
             bbs.get("connection_mode", "ip"),
             bbs.get("emulation"),
+            name=bbs.get("name", ""),
         )
+
+    def show_connect_by_address(self):
+        """File menu: connect directly to a typed address."""
+        dialog = ConnectAddressDialog(self)
+        self.wait_window(dialog)
+        if dialog.result:
+            host, port = dialog.result
+            self.connect_bbs(host, port, connection_mode=self.connection_mode)
+
+    def show_save_current_bbs(self):
+        """File menu: save current connection to the BBS list and/or favourites."""
+        if not self.connected or self.server_mode or not self.current_bbs_host:
+            messagebox.showwarning("Not Connected", "Connect to a BBS first!")
+            return
+
+        # Read-merge-write so entries saved by the dialer are not clobbered.
+        config = {}
+        if os.path.exists("bbs_config.json"):
+            try:
+                with open("bbs_config.json", "r", encoding="utf-8") as f:
+                    config = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                config = {}
+
+        host = self.current_bbs_host
+        port = self.current_bbs_port or 23
+        known = next(
+            (
+                b
+                for b in (config.get("favorites") or []) + (config.get("bbs_list") or [])
+                if isinstance(b, dict)
+                and b.get("host") == host
+                and b.get("port") == port
+            ),
+            None,
+        )
+        entry = {
+            "name": known.get("name", host) if known else host,
+            "description": known.get("description", "") if known else "",
+            "host": host,
+            "port": port,
+            "username": self.current_bbs_username,
+            "password": self.current_bbs_password,
+            "send_delay": self.current_bbs_delay,
+            "protocol": self.current_protocol.value,
+            "transfer_speed": config.get("transfer_speed", "normal"),
+            "connection_mode": getattr(
+                self, "current_bbs_connection_mode", self.connection_mode
+            ),
+            "emulation": getattr(self, "current_bbs_emulation", "C64 40col"),
+        }
+        dialog = SaveCurrentBBSDialog(self, entry)
+        self.wait_window(dialog)
+        if not dialog.result:
+            return
+
+        name, to_list, to_fav = dialog.result
+        entry["name"] = name
+        targets = []
+        for key, enabled in (("bbs_list", to_list), ("favorites", to_fav)):
+            if not enabled:
+                continue
+            lst = config.setdefault(key, [])
+            match = next(
+                (
+                    b
+                    for b in lst
+                    if isinstance(b, dict)
+                    and b.get("host") == host
+                    and b.get("port") == port
+                ),
+                None,
+            )
+            if match:
+                match.update(entry)
+            else:
+                lst.append(dict(entry))
+            targets.append("BBS List" if key == "bbs_list" else "Favourites")
+        try:
+            with open("bbs_config.json", "w", encoding="utf-8") as f:
+                json.dump(config, f, indent=2, ensure_ascii=False)
+        except OSError as e:
+            messagebox.showerror("Save Failed", f"Could not save bbs_config.json:\n{e}")
+            return
+        messagebox.showinfo("BBS Saved", f"Saved '{name}' to {', '.join(targets)}.")
 
     def show_upload(self):
         """F1 - Upload"""
@@ -9293,6 +9629,7 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
         transfer_speed=None,
         connection_mode=None,
         emulation=None,
+        name="",
     ):
         """Verbindet mit BBS - über IP oder COM-Port je nach connection_mode"""
         try:
@@ -9319,6 +9656,14 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             self.current_bbs_delay = send_delay
             self.current_bbs_host = host  # Speichere Host
             self.current_bbs_port = port  # Speichere Port
+            self.bbs_var.set(
+                f"{name} ({host}:{port})" if name else f"{host}:{port}"
+            )
+            self.current_bbs_emulation = (
+                "Amiga 80col"
+                if self.amiga_mode
+                else ("C64 80col" if self.screen_width == 80 else "C64 40col")
+            )
 
             # Setze Protocol wenn angegeben
             if protocol:
@@ -9340,6 +9685,7 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             effective_mode = (
                 connection_mode if connection_mode else self.connection_mode
             )
+            self.current_bbs_connection_mode = effective_mode
             debug_print(
                 f"Connection mode: {effective_mode} (bbs={connection_mode}, global={self.connection_mode})"
             )
@@ -9517,6 +9863,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                     self.serial_adapter = None
 
         self.connected = False
+        self.current_bbs_host = ""
+        self.bbs_var.set("")
         if self.server_mode and getattr(self, "server_mode_type", None) == "comport":
             self.status_var.set(
                 f"Server Mode | 📡 Waiting for RING on {self.serial_port} ..."

@@ -79,6 +79,12 @@ Or use the launcher script:
 python run_terminal.py
 ```
 
+### File Menu
+
+- **Connect (F7)** — BBS directory / dialer
+- **Connect by Address...** — connect directly to `host` or `host:port` (default port 23)
+- **Save Current BBS...** — save the connected BBS to the BBS List and/or Favourites
+
 ### Keyboard Shortcuts
 
 | Key | Function |
