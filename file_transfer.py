@@ -1932,10 +1932,11 @@ class FileTransfer:
     # on cancel/disconnect. Duplicate codes from peer stall-resends slide
     # through the 3-byte window harmlessly.
 
-    def _pc1_wait_code(self, expected):
+    def _pc1_wait_code(self, expected, resend=None, resend_every=1.0):
         """Wait indefinitely for one of the 3-byte codes (sliding window).
 
-        Returns the matched code, or None on cancel/disconnect.
+        Optional `resend` repeats a code on a short cadence (statement-and-listen)
+        until a reply arrives. Returns the matched code, or None on cancel/disconnect.
         """
         if isinstance(expected, bytes):
             expected = [expected]
@@ -1944,8 +1945,12 @@ class FileTransfer:
         self.waiting_for_input = True
         self.waiting_for_codes = list(expected)
         window = bytearray()
+        next_resend = time.time() + resend_every
         try:
             while not self._pc1_gone():
+                if resend is not None and time.time() >= next_resend:
+                    self._punter_send_code(resend)
+                    next_resend = time.time() + resend_every
                 b = self._pc1_get_byte(0.5)
                 if b is None:
                     continue
@@ -1985,12 +1990,14 @@ class FileTransfer:
                 return False
         return False
 
-    def _pc1_send_one(self, file_data, ftype, callback=None, label="file"):
+    def _pc1_send_one(self, file_data, ftype, callback=None, label="file",
+                      presignal=False):
         """One C1 file, sender side (spec phases A+B). No header/end marker.
 
-        ftype: 0 = PRG, 1 = SEQ. Extra GOO/ACK rounds (which receivers like
-        ours insert around the type block) are answered, so single- and
-        double-round receivers both work.
+        ftype: 1 = PRG, 2 = SEQ, 3 = USR. Extra GOO/ACK rounds (which receivers
+        like ours insert around the type block) are answered, so single- and
+        double-round receivers both work. `presignal` sends the opening GOO that
+        single-file BBSes (C*Base/Image) wait for before starting their receiver.
         """
         if not file_data:
             self.log("ERROR: Refusing to send empty file (not representable in C1)")
@@ -1998,9 +2005,12 @@ class FileTransfer:
         filesize = len(file_data)
 
         # Phase A: file type
-        if self._pc1_wait_code([self.PUNTER_GOO]) is None:
+        r = self._pc1_wait_code([self.PUNTER_GOO, self.PUNTER_ACK],
+                                resend=self.PUNTER_GOO if presignal else None)
+        if r is None:
             return False
-        self._punter_send_code(self.PUNTER_ACK)
+        if r == self.PUNTER_GOO:
+            self._punter_send_code(self.PUNTER_ACK)
         # S/B advances; a stray GOO is an extra handshake round -> ACK it.
         while True:
             r = self._pc1_wait_code([self.PUNTER_SB, self.PUNTER_GOO])
@@ -2009,7 +2019,7 @@ class FileTransfer:
             if r == self.PUNTER_SB:
                 break
             self._punter_send_code(self.PUNTER_ACK)
-        type_block = self._punter_make_block(bytes([ftype & 0xFF]), 0xC9, 0xFFFF)
+        type_block = self._punter_make_block(bytes([ftype & 0xFF]), 0, 0xFFFF)
         if not self._pc1_send_block_and_confirm(type_block, "type block"):
             return False
         # Same extra-round tolerance before end-off A.
@@ -2104,17 +2114,22 @@ class FileTransfer:
 
         self.log(f"File size: {len(file_data)} bytes")
         ok = self._pc1_send_one(file_data, self._punter_ftype_of(filepath),
-                                callback, os.path.basename(filepath))
+                                callback, os.path.basename(filepath),
+                                presignal=True)
         if ok:
             self.log(f"\n✓ PUNTER SEND COMPLETE: {filepath}")
         return ok
 
     @staticmethod
     def _punter_ftype_of(filepath):
-        """0 = PRG, 1 = SEQ, by file extension."""
+        """Punter C1 file type: 1 = PRG, 2 = SEQ, 3 = USR."""
         import os
         ext = os.path.splitext(filepath)[1].lower()
-        return 1 if ext in ['.seq', '.txt', '.s'] else 0
+        if ext in ['.seq', '.txt', '.s']:
+            return 2
+        if ext == '.usr':
+            return 3
+        return 1
     
     def _punter_receive(self, filepath, callback=None):
         """

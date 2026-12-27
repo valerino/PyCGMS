@@ -731,6 +731,10 @@ ZIPCODE_TRACK_SECTOR_MAX = (
 ZIPCODE_END_MARKER_TRACK = 26
 ZIPCODE_END_MARKER_SECTOR = 26
 
+# BBSes use both "1!name" and "1-name"; header words from the ZipCode spec
+ZIPCODE_SEPARATORS = ('!', '-')
+ZIPCODE_HEADERS = (0x03FE, 0x0400)
+
 
 def _zipcode_get_sectors_for_track(track):
     """Return number of sectors for a given track."""
@@ -924,20 +928,48 @@ def _zipcode_write_file(image_fp, out_path, start_track, end_track, disk_id=None
                 zip_fp.write(compressed)
 
 
+def _zipcode_part_path(base_dir, sep, n, base_name):
+    """Build the path of one ZipCode part."""
+    part_name = "%d%s%s" % (n, sep, base_name)
+    return os.path.join(base_dir, part_name) if base_dir else part_name
+
+
+def _zipcode_has_header(fname):
+    """Check whether a ZipCode part starts with a valid header word."""
+    import struct
+
+    try:
+        with open(fname, 'rb') as fp:
+            header = fp.read(2)
+    except OSError:
+        return False
+    return len(header) == 2 and struct.unpack('<H', header)[0] in ZIPCODE_HEADERS
+
+
 def zipcode_to_d64(in_base, out_path):
     """
     Convert 4 ZipCode files to a D64 image.
     
-    in_base: base name (e.g., "GAME.prg" reads 1!GAME.prg, 2!GAME.prg, etc.)
+    in_base: base name (e.g., "GAME.prg" reads 1!GAME.prg .. 4!GAME.prg,
+             or 1-GAME.prg .. 4-GAME.prg)
     out_path: output D64 file path
     
     Returns: 0 on success, 1 on error
     """
-    import struct
-    
     error_found = False
     base_dir, base_name = os.path.split(in_base)
-    
+
+    sep = ZIPCODE_SEPARATORS[0]
+    for candidate in ZIPCODE_SEPARATORS:
+        if _zipcode_has_header(_zipcode_part_path(base_dir, candidate, 1, base_name)):
+            sep = candidate
+            break
+    else:
+        for candidate in ZIPCODE_SEPARATORS[1:]:
+            if os.path.exists(_zipcode_part_path(base_dir, candidate, 1, base_name)):
+                sep = candidate
+                break
+
     try:
         out_fp = open(out_path, 'wb')
     except:
@@ -947,8 +979,7 @@ def zipcode_to_d64(in_base, out_path):
     try:
         with out_fp as image_fp:
             for n, (start_track, end_track) in enumerate(ZIPCODE_TRACK_RANGES, 1):
-                part_name = "%d!%s" % (n, base_name)
-                fname = os.path.join(base_dir, part_name) if base_dir else part_name
+                fname = _zipcode_part_path(base_dir, sep, n, base_name)
                 
                 try:
                     _zipcode_convert_file(fname, image_fp, start_track, end_track)
@@ -974,8 +1005,8 @@ def _zipcode_convert_file(fname, image_fp, start_track, end_track):
 
     with open(fname, 'rb') as zip_fp:
         header = zip_fp.read(2)
-        if len(header) != 2:
-            raise ValueError("missing ZipCode header")
+        if len(header) != 2 or struct.unpack('<H', header)[0] not in ZIPCODE_HEADERS:
+            raise ValueError("missing or invalid ZipCode header")
         if struct.unpack('<H', header)[0] == 0x03FE:
             if len(zip_fp.read(2)) != 2:  # disk ID
                 raise ValueError("missing disk ID")

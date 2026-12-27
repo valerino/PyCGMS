@@ -2977,9 +2977,9 @@ class ToolsMenuDialog(tk.Toplevel):
         filepath = filedialog.askopenfilename(
             parent=self,
             initialdir=self._download_dir(),
-            title="Select ZipCode File (1!*.prg)",
+            title="Select ZipCode File (1!*.prg or 1-*.prg)",
             filetypes=[
-                ("ZipCode Files", "1!*"),
+                ("ZipCode Files", "1!* 1-*"),
                 ("PRG Files", "*.prg *.PRG"),
                 ("All Files", "*.*"),
             ],
@@ -2988,18 +2988,18 @@ class ToolsMenuDialog(tk.Toplevel):
         if not filepath:
             return
 
-        # Extrahiere base name aus "1!xxxxxx.prg" -> "xxxxxx.prg"
+        # Extrahiere base name aus "1!xxxxxx.prg" / "1-xxxxxx.prg" -> "xxxxxx.prg"
         import os
 
         dirname = os.path.dirname(filepath)
         filename = os.path.basename(filepath)
 
-        if filename.startswith("1!"):
-            base_name = filename[2:]  # Remove "1!"
+        if filename.startswith(("1!", "1-")):
+            base_name = filename[2:]  # Remove "1!" or "1-"
         else:
             messagebox.showwarning(
                 "Warning",
-                "Filename should start with '1!'.\nTrying anyway...",
+                "Filename should start with '1!' or '1-'.\nTrying anyway...",
                 parent=self,
             )
             base_name = filename

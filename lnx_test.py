@@ -145,3 +145,29 @@ def test_zipcode_end_marker(tmp_path):
     with open(out, "wb") as image:
         tools._zipcode_convert_file(str(part), image, 1, 1)
     assert out.read_bytes()[:256] == bytes(256)
+
+
+def test_zipcode_dash_separator_roundtrip(tmp_path):
+    image = tmp_path / "disk.d64"
+    image.write_bytes(bytes(174848))
+    base = tmp_path / "disk.prg"
+    status, files = tools.d64_to_zipcode(str(image), str(base), disk_id=b"64")
+    assert status == 0
+    for n, part in enumerate(files, 1):
+        os.replace(part, tmp_path / f"{n}-disk.prg")
+    (tmp_path / "1!disk.prg").write_bytes(b"junk")  # decoy without ZipCode header
+    out = tmp_path / "back.d64"
+    assert tools.zipcode_to_d64(str(base), str(out)) == 0
+    assert out.read_bytes() == image.read_bytes()
+
+
+def test_zipcode_rejects_invalid_header(tmp_path):
+    part = tmp_path / "1!bad.prg"
+    part.write_bytes(b"PK\x03\x04" + bytes(256))
+    try:
+        with open(tmp_path / "bad.d64", "wb") as image:
+            tools._zipcode_convert_file(str(part), image, 1, 8)
+    except ValueError as e:
+        assert "header" in str(e)
+    else:
+        raise AssertionError("invalid header was accepted")
