@@ -164,6 +164,9 @@ class TransferProgressDialog(tk.Toplevel):
         self.is_punter = is_punter or punter_debug
         self.file_transfer = None
         self.bbs_connection = bbs_connection
+        # CTRL+X bricht jeden Transfer ab, egal wo im Dialog der Fokus liegt
+        self.bind("<Control-x>", self._on_ctrlx_key)
+        self.bind("<Control-X>", self._on_ctrlx_key)
 
         # Für Geschwindigkeitsberechnung
         self.speed_samples = []  # Liste von (time, bytes) für gleitenden Durchschnitt
@@ -325,10 +328,6 @@ class TransferProgressDialog(tk.Toplevel):
         )
         self.btn_ctrlx.pack(side=tk.RIGHT, padx=5)
 
-        # CTRL+X Taste beendet den Transfer (wie der Button), egal wo der Fokus ist
-        self.bind("<Control-x>", lambda e: self._manual_ctrlx())
-        self.bind("<Control-X>", lambda e: self._manual_ctrlx())
-
     def _setup_punter_debug(self):
         """Setup Punter Debug UI - Activity Log und manuelle Buttons"""
         import tkinter.scrolledtext as scrolledtext
@@ -461,46 +460,50 @@ class TransferProgressDialog(tk.Toplevel):
         except:
             pass
 
+    def _on_ctrlx_key(self, event):
+        self._manual_ctrlx()
+        return "break"
+
     def _manual_ctrlx(self):
         """Manuell CTRL+X (Abbruch) senden und Transfer beenden"""
-        debug_print("[CTRL+X] Button pressed")
+        debug_print("[CTRL+X] Abort requested")
+        self.cancelled = True
         sent = False
 
         # Versuche zuerst über file_transfer zu senden
-        try:
-            if self.file_transfer:
-                debug_print(f"[CTRL+X] Sending via file_transfer")
-                self.file_transfer.send_raw(bytes([0x18]))
-                self.file_transfer.cancel_requested = True
-                sent = True
-                debug_print("[CTRL+X] Sent via file_transfer")
-        except Exception as e:
-            debug_print(f"[CTRL+X] file_transfer error: {e}")
+        ft = self.file_transfer
+        if ft:
+            try:
+                sent = bool(ft.send_raw(bytes([0x18])))
+                debug_print(f"[CTRL+X] Sent via file_transfer: {sent}")
+            except Exception as e:
+                debug_print(f"[CTRL+X] file_transfer error: {e}")
+            try:
+                if hasattr(ft, "cancel"):
+                    ft.cancel()
+                else:
+                    ft.cancel_requested = True
+            except Exception:
+                ft.cancel_requested = True
 
         # Fallback: Direkt über BBS-Connection senden
         if not sent and self.bbs_connection:
             try:
-                debug_print(f"[CTRL+X] Sending via bbs_connection")
                 if hasattr(self.bbs_connection, "send_raw"):
-                    self.bbs_connection.send_raw(bytes([0x18]))
-                    sent = True
-                    debug_print("[CTRL+X] Sent via bbs_connection.send_raw")
-                elif (
-                    hasattr(self.bbs_connection, "client")
-                    and self.bbs_connection.client
+                    sent = bool(self.bbs_connection.send_raw(bytes([0x18])))
+                elif getattr(self.bbs_connection, "client", None) and hasattr(
+                    self.bbs_connection.client, "send_raw"
                 ):
-                    if hasattr(self.bbs_connection.client, "send_raw"):
+                    sent = bool(
                         self.bbs_connection.client.send_raw(bytes([0x18]))
-                        sent = True
-                        debug_print("[CTRL+X] Sent via bbs_connection.client.send_raw")
+                    )
+                debug_print(f"[CTRL+X] Sent via bbs_connection: {sent}")
             except Exception as e:
                 debug_print(f"[CTRL+X] bbs_connection error: {e}")
 
         if not sent:
             debug_print("[CTRL+X] WARNING: Could not send CTRL+X!")
 
-        # Dialog als abgebrochen markieren und schließen
-        self.cancelled = True
         debug_print("[CTRL+X] Dialog cancelled, destroying...")
         try:
             self.destroy()
@@ -5570,6 +5573,7 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
         self.current_bbs_delay = 100
         self.current_bbs_host = ""  # BBS Host
         self.current_bbs_port = 0  # BBS Port
+        self.current_bbs_name = ""  # BBS display name
 
         # Hotkeys (Ctrl+Alt+F1-F10 = AltGr+F1-F10)
         self.hotkeys = {}  # Dictionary: F-Key Nummer → PETSCII Bytes
@@ -5694,12 +5698,6 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             side=tk.LEFT, fill=tk.X, expand=True
         )
 
-        # Aktuelles BBS (Name + URL)
-        self.bbs_var = tk.StringVar(value="")
-        ttk.Label(
-            status_frame, textvariable=self.bbs_var, relief=tk.SUNKEN, padding=(6, 0)
-        ).pack(side=tk.LEFT)
-
         # Column Mode (rechts)
         if self.amiga_mode:
             self.column_var = tk.StringVar(value=f"80x{self.screen_height} AMIGA")
@@ -5707,6 +5705,12 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             self.column_var = tk.StringVar(value=f"{self.screen_width} COL")
         ttk.Label(
             status_frame, textvariable=self.column_var, relief=tk.SUNKEN, width=14
+        ).pack(side=tk.RIGHT)
+
+        # Verbundene BBS-Adresse (rechts)
+        self.bbs_var = tk.StringVar(value="")
+        ttk.Label(
+            status_frame, textvariable=self.bbs_var, relief=tk.SUNKEN, padding=(6, 0)
         ).pack(side=tk.RIGHT)
 
     def create_menu(self):
@@ -6078,6 +6082,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                 is_punter=True,
                 bbs_connection=self.bbs_connection,
             )
+            self.active_transfer = None
+            self.active_progress = progress
 
             # Sende in separatem Thread
             def send_thread():
@@ -6121,6 +6127,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                 # Finale Update
                 def finish():
                     self.transfer_active = False
+                    self.active_transfer = None
+                    self.active_progress = None
                     try:
                         if not progress.cancelled:
                             progress.destroy()
@@ -6214,26 +6222,29 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
         dlg = getattr(self, "active_progress", None)
         if dlg is not None:
             try:
-                dlg._manual_ctrlx()  # Sendet 0x18, setzt cancel-Flag, schließt Dialog
+                if not getattr(dlg, "cancelled", False):
+                    dlg._manual_ctrlx()  # Sendet 0x18, setzt cancel-Flag, schließt Dialog
                 return
             except Exception as e:
                 debug_print(f"[CTRL+X] Dialog abort failed: {e}")
         # Fallback ohne Dialog: Transfer direkt stoppen + 0x18 ans BBS
         t = getattr(self, "active_transfer", None)
+        sent = False
         if t is not None:
             try:
-                t.send_raw(bytes([0x18]))
+                sent = bool(t.send_raw(bytes([0x18])))
             except Exception:
                 pass
             try:
                 t.cancel()
             except Exception:
                 pass
-        try:
-            if self.bbs_connection:
-                self.bbs_connection.send_key(0x18)
-        except Exception:
-            pass
+        if not sent:
+            try:
+                if self.bbs_connection:
+                    self.bbs_connection.send_key(0x18)
+            except Exception:
+                pass
 
     def paste_from_clipboard(self):
         """Ctrl+V: send clipboard text as typed input to the connected BBS."""
@@ -6703,6 +6714,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             is_punter=True,  # Alle Transfers bekommen Waiting + CTRL+X
             bbs_connection=self.bbs_connection,  # Für CTRL+X
         )
+        self.active_transfer = None
+        self.active_progress = progress
 
         def upload_thread():
             try:
@@ -6803,7 +6816,11 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                             ),
                         )
 
-                success = transfer.send_file(filepath, callback)
+                if progress.cancelled:
+                    transfer.cancel()
+                    success = False
+                else:
+                    success = transfer.send_file(filepath, callback)
 
                 def finish():
                     # Zeige Debug-Log Pfad
@@ -6811,6 +6828,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                         debug_print(f"📄 Upload debug log: {transfer.debug_file}")
 
                     self.transfer_active = False
+                    self.active_transfer = None
+                    self.active_progress = None
                     if not progress.cancelled:
                         try:
                             progress.destroy()
@@ -6866,6 +6885,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                 print(f"### UPLOAD THREAD CRASH: {e} ###")
                 traceback.print_exc()
                 self.transfer_active = False
+                self.active_transfer = None
+                self.active_progress = None
                 try:
                     self.after(0, lambda: progress.destroy())
                 except:
@@ -6921,6 +6942,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             is_punter=True,  # Alle Transfers bekommen Waiting + CTRL+X
             bbs_connection=self.bbs_connection,
         )  # Für CTRL+X
+        self.active_transfer = None
+        self.active_progress = progress
 
         def download_thread():
             import time
@@ -7042,7 +7065,11 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                     )
 
             try:
-                success = transfer.receive_file(filepath, callback)
+                if progress.cancelled:
+                    transfer.cancel()
+                    success = False
+                else:
+                    success = transfer.receive_file(filepath, callback)
             except Exception as e:
                 transfer.log(f"EXCEPTION in receive_file: {e}")
                 import traceback
@@ -7056,6 +7083,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                     debug_print(f"📄 Download debug log: {transfer.debug_file}")
 
                 self.transfer_active = False
+                self.active_transfer = None
+                self.active_progress = None
                 if not progress.cancelled:
                     try:
                         progress.destroy()
@@ -7823,6 +7852,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             is_punter=False,
             bbs_connection=self.bbs_connection,
         )
+        self.active_transfer = None
+        self.active_progress = progress
 
         def zmodem_thread():
             import time
@@ -7890,11 +7921,17 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                 pass
 
             try:
-                success = transfer.receive_file(download_dir, callback)
+                if progress.cancelled:
+                    transfer.cancel()
+                    success = False
+                else:
+                    success = transfer.receive_file(download_dir, callback)
                 elapsed = time.time() - start_time
 
                 def on_complete():
                     self.transfer_active = False
+                    self.active_transfer = None
+                    self.active_progress = None
                     try:
                         if success:
                             debug_print(f"[ZMODEM] Download complete in {elapsed:.1f}s")
@@ -7931,6 +7968,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                     progress.after(100, on_complete)
                 except Exception:
                     self.transfer_active = False
+                    self.active_transfer = None
+                    self.active_progress = None
 
             except Exception as e:
                 debug_print(f"[ZMODEM] Auto-receive error: {e}")
@@ -7938,6 +7977,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
 
                 traceback.print_exc()
                 self.transfer_active = False
+                self.active_transfer = None
+                self.active_progress = None
 
         import threading
 
@@ -7981,6 +8022,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             is_punter=False,
             bbs_connection=self.bbs_connection,
         )
+        self.active_transfer = None
+        self.active_progress = progress
 
         def zmodem_send_thread():
             import time
@@ -8044,13 +8087,19 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                 pass
 
             try:
-                success = transfer.send_file(
-                    filepaths if len(filepaths) > 1 else filepaths[0], callback
-                )
+                if progress.cancelled:
+                    transfer.cancel()
+                    success = False
+                else:
+                    success = transfer.send_file(
+                        filepaths if len(filepaths) > 1 else filepaths[0], callback
+                    )
                 elapsed = time.time() - start_time
 
                 def on_complete():
                     self.transfer_active = False
+                    self.active_transfer = None
+                    self.active_progress = None
                     try:
                         if success:
                             debug_print(f"[ZMODEM] Upload complete in {elapsed:.1f}s")
@@ -8086,6 +8135,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                     progress.after(100, on_complete)
                 except Exception:
                     self.transfer_active = False
+                    self.active_transfer = None
+                    self.active_progress = None
 
             except Exception as e:
                 debug_print(f"[ZMODEM] Auto-send error: {e}")
@@ -8093,6 +8144,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
 
                 traceback.print_exc()
                 self.transfer_active = False
+                self.active_transfer = None
+                self.active_progress = None
 
         import threading
 
@@ -8587,18 +8640,17 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
 
     def update_status_connected(self, extra_info=""):
         """Aktualisiert Statusbar für Connected State mit Protocol und Speed"""
-        host = self.current_bbs_host
-        port = self.current_bbs_port
+        name = self.current_bbs_name or self.current_bbs_host
         protocol = self.current_protocol.value
         speed = self.settings.get("transfer_speed", "normal")
 
         if extra_info:
             self.status_var.set(
-                f"Connected to {host}:{port} | {extra_info} | Protocol: {protocol} | Speed: {speed}"
+                f"Connected to {name} | {extra_info} | Protocol: {protocol} | Speed: {speed}"
             )
         else:
             self.status_var.set(
-                f"Connected to {host}:{port} | Protocol: {protocol} | Speed: {speed}"
+                f"Connected to {name} | Protocol: {protocol} | Speed: {speed}"
             )
 
     def toggle_charset(self):
@@ -9656,9 +9708,8 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
             self.current_bbs_delay = send_delay
             self.current_bbs_host = host  # Speichere Host
             self.current_bbs_port = port  # Speichere Port
-            self.bbs_var.set(
-                f"{name} ({host}:{port})" if name else f"{host}:{port}"
-            )
+            self.current_bbs_name = name or host
+            self.bbs_var.set(f"{host}:{port}")
             self.current_bbs_emulation = (
                 "Amiga 80col"
                 if self.amiga_mode
@@ -9728,7 +9779,7 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
 
                 # Status anzeigen
                 self.status_var.set(
-                    f"📡 Dialing {host}:{port} via {self.serial_port} ({self.serial_baudrate} baud)..."
+                    f"📡 Dialing {self.current_bbs_name} via {self.serial_port} ({self.serial_baudrate} baud)..."
                 )
                 self.update()
 
@@ -9770,7 +9821,7 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                                 speed_info = f" | Speed: {self.settings.get('transfer_speed', 'normal')}"
                                 serial_info = f" | Serial: {self.serial_port}"
                                 self.status_var.set(
-                                    f"Connected to {_host}:{_port}{login_info}{protocol_info}{speed_info}{serial_info}"
+                                    f"Connected to {self.current_bbs_name}{login_info}{protocol_info}{speed_info}{serial_info}"
                                 )
 
                             self.after(0, on_connected)
@@ -9824,7 +9875,7 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
                     f" | Speed: {self.settings.get('transfer_speed', 'normal')}"
                 )
                 self.status_var.set(
-                    f"Connected to {host}:{port}{login_info}{protocol_info}{speed_info}"
+                    f"Connected to {self.current_bbs_name}{login_info}{protocol_info}{speed_info}"
                 )
             else:
                 messagebox.showerror("Error", "Connection failed!")
@@ -9864,6 +9915,7 @@ class BBSTerminal(TextSelectionMixin, tk.Tk):
 
         self.connected = False
         self.current_bbs_host = ""
+        self.current_bbs_name = ""
         self.bbs_var.set("")
         if self.server_mode and getattr(self, "server_mode_type", None) == "comport":
             self.status_var.set(

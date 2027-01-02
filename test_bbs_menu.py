@@ -157,7 +157,12 @@ def test_status_bar_shows_bbs_name_and_url(app, monkeypatch):
     app.connect_bbs_entry(
         {"name": "RapidFire BBS", "host": "rapidfire.example.org", "port": 64128}
     )
-    assert app.bbs_var.get() == "RapidFire BBS (rapidfire.example.org:64128)"
+    assert app.bbs_var.get() == "rapidfire.example.org:64128"
+    assert "RapidFire BBS" in app.status_var.get()
+    assert "rapidfire.example.org" not in app.status_var.get()
+    app.update_status_connected()
+    assert "RapidFire BBS" in app.status_var.get()
+    assert "rapidfire.example.org" not in app.status_var.get()
     app.disconnect()
     assert app.bbs_var.get() == ""
 
