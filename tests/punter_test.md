@@ -29,13 +29,13 @@ are surfaced as assertion errors, not silent timeouts.
 ## Run
 
 ```sh
-./.venv/bin/python -m pytest punter_test.py -v
+./.venv/bin/python -m pytest tests/punter_test.py -v
 ```
 
 Fast subset (skips the deliberately laggy cases):
 
 ```sh
-./.venv/bin/python -m pytest punter_test.py -v -k "not laggy"
+./.venv/bin/python -m pytest tests/punter_test.py -v -k "not laggy"
 ```
 
 Note: the full suite takes several minutes (laggy links are slow on purpose).

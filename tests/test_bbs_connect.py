@@ -1,4 +1,4 @@
-"""Checks for the --connect phonebook lookup: python3 test_bbs_connect.py"""
+"""Checks for the --connect phonebook lookup: python3 tests/test_bbs_connect.py"""
 from bbs_terminal import find_bbs
 
 CONFIG = {

@@ -4,7 +4,7 @@ Runs FileTransfer downloads/uploads against fake in-process BBS peers over
 queues. No network, no timeouts in the protocol itself; every transfer runs
 under a watchdog that cancels and fails instead of hanging forever.
 
-Run:  ./.venv/bin/python -m pytest punter_test.py -v   (from this directory)
+Run:  ./.venv/bin/python -m pytest tests/punter_test.py -v   (from this directory)
 """
 
 import os
@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from file_transfer import FileTransfer, TransferProtocol
 
